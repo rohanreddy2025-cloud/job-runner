@@ -1,0 +1,56 @@
+name: job
+run-name: job ${{ inputs.run }}
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: run id
+        required: true
+      tasks:
+        description: JSON list of task indexes
+        required: true
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        t: ${{ fromJson(inputs.tasks) }}
+    env:
+      R: ${{ inputs.run }}
+      T: ${{ matrix.t }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: fetch
+        env:
+          K: ${{ secrets.JOB_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir w && cd w
+          for i in 1 2 3 4 5; do rm -f in.part*; gh release download "job-$R" -p 'in.part*' && break; echo "retry $i"; sleep $((i*10)); done
+          cat in.part* | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:K | tar -xzf -
+          rm -f in.part*
+      - name: work
+        env:
+          GH_TOKEN: ''
+        run: cd w && mkdir -p out && bash run.sh "$T" > log.txt 2>&1 && touch .ok
+      - name: return
+        if: always()
+        env:
+          K: ${{ secrets.JOB_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p w/out && cd w
+          [ -f log.txt ] || echo "fetch step failed" > log.txt
+          f="err-$T.enc"; [ -f .ok ] && f="out-$T.enc"
+          tar -czf - out log.txt | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt -pass env:K -out "$f"
+          for i in 1 2 3 4 5; do gh release upload "job-$R" "$f" --clobber && exit 0; sleep $((i*5)); done
+          exit 1
